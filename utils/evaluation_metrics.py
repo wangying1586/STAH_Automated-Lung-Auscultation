@@ -55,10 +55,13 @@ def evaluate_model(model, task_type, val_loader, experiment, epoch, criterion, e
 
         # 记录验证集的指标到Comet，添加合适的后缀来区分不同验证集的指标
         experiment.log_metric(f"val_accuracy_{suffix}", 100 * correct / total, step=epoch)
-        experiment.log_metric(f"val_sensitivity_{suffix}", sensitivity, step=epoch)
-        experiment.log_metric(f"val_specificity_{suffix}", specificity, step=epoch)
-        experiment.log_metric(f"average_sensitivity_{suffix}", average_sensitivity, step=epoch)
-        experiment.log_metric(f"average_specificity_{suffix}", average_specificity, step=epoch)
+        # Official SPRSound metrics
+        experiment.log_metric(f"val_sensitivity_{suffix}", float(sensitivity), step=epoch)
+        experiment.log_metric(f"val_specificity_{suffix}", float(specificity), step=epoch)
+        # Optional: retain macro OvR metrics for diagnostic purposes
+        if task_type != 11:
+          experiment.log_metric(f"val_macro_ovr_sensitivity_{suffix}",float(np.mean(per_class_sensitivity)),step=epoch)
+          experiment.log_metric(f"val_macro_ovr_specificity_{suffix}",float(np.mean(per_class_specificity)),step=epoch)
         experiment.log_metric(f"val_average_score_{suffix}", overall_average_score, step=epoch)
         experiment.log_metric(f"val_harmonic_score_{suffix}", overall_harmonic_score, step=epoch)
         experiment.log_metric(f"val_overall_score_{suffix}", overall_score, step=epoch)
