@@ -46,7 +46,11 @@ def evaluate_model(model, task_type, val_loader, experiment, epoch, criterion, e
         #     f"verifying the output labels for task_type_{task_type}: [[[[ epoch_{epoch},  all_preds_{all_preds},  all_labels_{all_labels} ]]]]")
 
         # 计算验证集的指标
-        conf_matrix = confusion_matrix(all_labels, all_preds)
+        class_names = get_class_names(task_type)
+        conf_matrix = confusion_matrix(
+        all_labels,
+        all_preds,
+        labels=np.arange(len(class_names)) )
         (per_class_sensitivity, per_class_specificity, sensitivity, specificity, overall_average_score, overall_harmonic_score, overall_score) = calculate_metrics(
           all_labels, all_preds, task_type)
 
@@ -108,9 +112,16 @@ def evaluate_model(model, task_type, val_loader, experiment, epoch, criterion, e
                 title=f"Confusion Matrix {suffix}"
             )
 
-    return (100 * correct / total, sensitivity, specificity, average_sensitivity, average_specificity,
-            overall_average_score, overall_harmonic_score, overall_score), val_loss_avg
-
+    return (
+    100 * correct / total,
+    per_class_sensitivity,
+    per_class_specificity,
+    sensitivity,
+    specificity,
+    overall_average_score,
+    overall_harmonic_score,
+    overall_score), val_loss_avg
+                   
 
 def calculate_metrics(all_labels, all_preds, task_type):
     # Fixed class order
