@@ -47,9 +47,8 @@ def evaluate_model(model, task_type, val_loader, experiment, epoch, criterion, e
 
         # 计算验证集的指标
         conf_matrix = confusion_matrix(all_labels, all_preds)
-        (sensitivity, specificity, average_sensitivity, average_specificity,
-         overall_average_score, overall_harmonic_score, overall_score) = calculate_metrics(all_labels, all_preds,
-                                                                                           task_type)
+        (per_class_sensitivity, per_class_specificity, sensitivity, specificity, overall_average_score, overall_harmonic_score, overall_score) = calculate_metrics(
+          all_labels, all_preds, task_type)
 
         # 记录验证集指标到Comet
         suffix = f"task_type_{task_type}_{val_set_type}_{val_set_year}" if val_set_type else f"task_type_{task_type}_{val_set_year}"
@@ -109,111 +108,147 @@ def evaluate_model(model, task_type, val_loader, experiment, epoch, criterion, e
     return (100 * correct / total, sensitivity, specificity, average_sensitivity, average_specificity,
             overall_average_score, overall_harmonic_score, overall_score), val_loss_avg
 
+
 def calculate_metrics(all_labels, all_preds, task_type):
-    # 获取固定的类别顺序
+    # Fixed class order
     class_names = get_class_names(task_type)
     num_classes = len(class_names)
 
-    # 使用固定顺序计算混淆矩阵
-    conf_matrix = confusion_matrix(all_labels, all_preds,
-                                   labels=range(num_classes))
+    conf_matrix = confusion_matrix(
+        all_labels,
+        all_preds,
+        labels=np.arange(num_classes)
+    )
 
-    # print("\nConfusion Matrix:")
-    # print(conf_matrix)
-    # print("\nClass order:", class_names)  # 打印类别顺序以便验证
+    total_samples = np.sum(conf_matrix)
 
-    # num_classes = {11: 2, 12: 7, 21: 3, 22: 5}[task_type]
-    # conf_matrix = confusion_matrix(all_labels, all_preds, labels=range(num_classes))
+    # Identify Normal and Poor Quality classes by name
+    def normalize_name(name):
+        return "".join(
+            ch.lower() for ch in str(name) if ch.isalnum()
+        )
 
-    # print("\nConfusion Matrix:")
-    # print(conf_matrix)
+    normalized_names = [
+        normalize_name(name) for name in class_names
+    ]
 
-    if task_type == 11:  # 二分类问题
-        # print("\nBinary SPRSound22_23 Metrics:")
-        tn = conf_matrix[0, 0]
-        fp = conf_matrix[0, 1]
-        fn = conf_matrix[1, 0]
-        tp = conf_matrix[1, 1]
+    normal_indices = [
+        i for i, name in enumerate(normalized_names)
+        if name == "n" or name.startswith("normal")
+    ]
 
-        # print(f"TN = {tn}")
-        # print(f"FP = {fp}")
-        # print(f"FN = {fn}")
-        # print(f"TP = {tp}")
+    poor_quality_indices = [
+        i for i, name in enumerate(normalized_names)
+        if name == "pq" or name.startswith("poorquality")
+    ]
 
-        sensitivity = tp / (tp + fn) if (tp + fn) != 0 else 0
-        specificity = tn / (tn + fp) if (tn + fp) != 0 else 0
+    if len(normal_indices) != 1:
+        raise ValueError(
+            f"Cannot uniquely identify Normal class: {class_names}"
+        )
 
-        # print(f"Sensitivity = {tp} / ({tp} + {fn}) = {sensitivity:.4f}")
-        # print(f"Specificity = {tn} / ({tn} + {fp}) = {specificity:.4f}")
+    normal_idx = normal_indices[0]
 
-        sensitivities = sensitivity
-        specificities = specificity
-        macro_sensitivity = sensitivity
-        macro_specificity = specificity
+    # All non-Normal and non-Poor-Quality classes
+    # are treated as adventitious sound categories.
+    adventitious_indices = [
+        i for i in range(num_classes)
+        if i != normal_idx and i not in poor_quality_indices
+    ]
 
-    else:  # 多分类问题
-        # print("\nMulticlass SPRSound22_23 Metrics:")
-        total_samples = np.sum(conf_matrix)
-        # print(f"Total samples: {total_samples}")
+    if len(adventitious_indices) == 0:
+        raise ValueError("No adventitious classes found.")
 
-        sensitivities = []
-        specificities = []
+    # --------------------------------------------------
+    # 1. Per-class OvR metrics (diagnostic only)
+    # --------------------------------------------------
+    per_class_sensitivities = []
+    per_class_specificities = []
 
-        for i in range(num_classes):
-            # print(f"\nClass {i} metrics:")
+    for i in range(num_classes):
+        tp = conf_matrix[i, i]
+        row_sum = np.sum(conf_matrix[i, :])
+        col_sum = np.sum(conf_matrix[:, i])
 
-            # True Positive: 对角线元素
-            tp = conf_matrix[i, i]
+        fn = row_sum - tp
+        fp = col_sum - tp
+        tn = total_samples - row_sum - col_sum + tp
 
-            # False Negative: 该行中除了TP外的所有元素之和
-            row_sum = np.sum(conf_matrix[i, :])
-            fn = row_sum - tp
+        se_i = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        sp_i = tn / (tn + fp) if (tn + fp) > 0 else 0.0
 
-            # False Positive: 该列中除了TP外的所有元素之和
-            col_sum = np.sum(conf_matrix[:, i])
-            fp = col_sum - tp
+        per_class_sensitivities.append(se_i)
+        per_class_specificities.append(sp_i)
 
-            # True Negative: 总样本数减去该行和该列的和，加回重复减去的TP
-            tn = total_samples - (row_sum + col_sum - tp)
+    per_class_sensitivities = np.asarray(
+        per_class_sensitivities
+    )
+    per_class_specificities = np.asarray(
+        per_class_specificities
+    )
 
-            # print(f"TP = {tp}")
-            # print(f"FN = {fn}")
-            # print(f"FP = {fp}")
-            # print(f"TN = {tn}")
+    # --------------------------------------------------
+    # 2. Official SPRSound Sensitivity and Specificity
+    # --------------------------------------------------
 
-            sensitivity = tp / (tp + fn) if (tp + fn) != 0 else 0
-            specificity = tn / (tn + fp) if (tn + fp) != 0 else 0
+    # Sensitivity:
+    # Correctly recognized adventitious records /
+    # Total actual adventitious records
+    total_adventitious = np.sum(
+        conf_matrix[adventitious_indices, :]
+    )
 
-            # print(f"Sensitivity = {tp} / ({tp} + {fn}) = {sensitivity:.4f}")
-            # print(f"Specificity = {tn} / ({tn} + {fp}) = {specificity:.4f}")
+    correct_adventitious = np.sum(
+        np.diag(conf_matrix)[adventitious_indices]
+    )
 
-            sensitivities.append(sensitivity)
-            specificities.append(specificity)
+    sensitivity = (
+        correct_adventitious / total_adventitious
+        if total_adventitious > 0 else 0.0
+    )
 
-        sensitivities = np.array(sensitivities)
-        specificities = np.array(specificities)
+    # Specificity:
+    # Correctly recognized Normal records /
+    # Total actual Normal records
+    total_normal = np.sum(conf_matrix[normal_idx, :])
 
-        # print("\nPer-class metrics:")
-        # print(f"Sensitivities: {sensitivities}")
-        # print(f"Specificities: {specificities}")
+    correct_normal = conf_matrix[normal_idx, normal_idx]
 
-        macro_sensitivity = np.mean(sensitivities)
-        macro_specificity = np.mean(specificities)
+    specificity = (
+        correct_normal / total_normal
+        if total_normal > 0 else 0.0
+    )
 
-        # print("\nMacro averages:")
-        # print(f"Macro-Sensitivity: {macro_sensitivity:.4f}")
-        # print(f"Macro-Specificity: {macro_specificity:.4f}")
+    # --------------------------------------------------
+    # 3. Official SPRSound overall scores
+    # --------------------------------------------------
 
-        # 综合分数计算不变
-    average_score = (macro_sensitivity + macro_specificity) / 2
-    harmonic_score = 2 * macro_sensitivity * macro_specificity / (macro_sensitivity + macro_specificity + 1e-9)
+    average_score = (sensitivity + specificity) / 2
+
+    harmonic_score = (
+        2 * sensitivity * specificity /
+        (sensitivity + specificity)
+        if (sensitivity + specificity) > 0 else 0.0
+    )
+
     overall_score = (average_score + harmonic_score) / 2
 
-    # print("\nFinal scores:")
-    # print(f"Average Score = ({macro_sensitivity:.4f} + {macro_specificity:.4f}) / 2 = {average_score:.4f}")
-    # print(
-    #     f"Harmonic Score = 2 * ({macro_sensitivity:.4f} * {macro_specificity:.4f}) / ({macro_sensitivity:.4f} + {macro_specificity:.4f}) = {harmonic_score:.4f}")
-    # print(f"Overall Score = ({average_score:.4f} + {harmonic_score:.4f}) / 2 = {overall_score:.4f}")
+    # Preserve the original return structure:
+    # Binary task returns scalar details;
+    # multiclass tasks return per-class OvR diagnostics.
+    if task_type == 11:
+        sensitivity_details = sensitivity
+        specificity_details = specificity
+    else:
+        sensitivity_details = per_class_sensitivities
+        specificity_details = per_class_specificities
 
-    return (sensitivities, specificities, macro_sensitivity, macro_specificity,
-            average_score, harmonic_score, overall_score)
+    return (
+        sensitivity_details,
+        specificity_details,
+        sensitivity,
+        specificity,
+        average_score,
+        harmonic_score,
+        overall_score
+    )
